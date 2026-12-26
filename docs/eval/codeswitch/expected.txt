@@ -1,0 +1,10 @@
+I think এই option টা missing, like আমি যদি type change করি তাহলে different different option থাকা দরকার, right?
+So prototype এ আমি এটা দেখতেছি না, তুমি একটু please analysis করে আমাকে জানাও।
+Also আমার app টা কি বাংলাতেও সবকিছু বুঝতে পারে আর লিখতে পারে? এটাও একটু test করো।
+Shortcut টা changeable হওয়া উচিত, settings থেকে user নিজেই select করতে পারবে।
+আজকে client এর সাথে meeting আছে, তারপর আমি landing page এর design টা finalize করবো।
+ভাই, server টা আবার down হয়ে গেছে, তুমি একটু logs check করে দেখো তো problem টা কোথায়।
+এই feature টা next week এর মধ্যে deploy করতে হবে, কারণ deadline খুব close।
+আমার মনে হয় performance এর জন্য আমরা cache use করতে পারি, তাহলে loading time অনেক কমে যাবে।
+Invoice টা email করে দাও, আর payment confirm হলে আমাকে একটা message দিও।
+Basically আমি চাই যে notification গুলো একটু smooth হোক, এখন অনেক delay হচ্ছে।

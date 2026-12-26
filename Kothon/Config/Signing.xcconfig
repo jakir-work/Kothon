@@ -1,0 +1,10 @@
+// Default: ad-hoc signing, so anyone can build without an Apple Developer account.
+// macOS ties the Accessibility permission to the signature, so with ad-hoc signing you
+// may have to grant it again after each rebuild. To avoid that, copy
+// Signing.local.xcconfig.example to Signing.local.xcconfig and use your own certificate.
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+PROVISIONING_PROFILE_SPECIFIER =
+
+#include? "Signing.local.xcconfig"
