@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         pill = PillWindowController()
         controller.start()
+        UpdateChecker.shared.start { AppSettings.shared.checkForUpdates }
 
         if !settings.onboarded || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized || !Inserter.hasAccessibility {
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
@@ -69,6 +70,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         header.isEnabled = false
         menu.addItem(header)
         menu.addItem(.separator())
+        if let update = UpdateChecker.shared.available {
+            menu.addItem(item("Update available: v\(update.version)…", #selector(openUpdatePage), ""))
+        }
         menu.addItem(item("Open Kothon", #selector(openHubAction), "k"))
         let paste = item("Paste last result  (\(AppSettings.shared.pasteShortcut.short))", #selector(pasteLast), "")
         paste.isEnabled = controller.latestResult != nil
@@ -125,6 +129,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openHubAction() { openHub() }
     @objc private func pasteLast() { controller.pasteLast() }
     @objc private func copyLast() { controller.copyLast() }
+    @objc private func openUpdatePage() {
+        NSWorkspace.shared.open(UpdateChecker.shared.available?.page ?? UpdateChecker.releasesPage)
+    }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func openSettings() {
         openHub()

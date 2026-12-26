@@ -30,6 +30,7 @@ final class AppSettings {
     var refineTimeout: Double { didSet { save("refineTimeout", refineTimeout) } }
     var rawModeApps: [String] { didSet { save("rawModeApps", rawModeApps) } } // bundle ids
     var appearance: String { didSet { save("appearance", appearance) } } // dark | light | system
+    var checkForUpdates: Bool { didSet { save("checkForUpdates", checkForUpdates) } }
     var onboarded: Bool { didSet { save("onboarded", onboarded) } }
 
     private init() {
@@ -50,6 +51,7 @@ final class AppSettings {
         rawModeApps = d.stringArray(forKey: "rawModeApps")
             ?? ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.apple.dt.Xcode"]
         appearance = d.string(forKey: "appearance") ?? "dark"
+        checkForUpdates = d.object(forKey: "checkForUpdates") as? Bool ?? true
         onboarded = d.bool(forKey: "onboarded")
     }
 

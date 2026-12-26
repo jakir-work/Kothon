@@ -342,6 +342,7 @@ struct SettingsView: View {
     @State private var launchAtLogin = AppSettings.shared.launchAtLogin
     @State private var mics = AudioDevices.inputs()
     @State private var confirmClear = false
+    @State private var updates = UpdateChecker.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -404,6 +405,13 @@ struct SettingsView: View {
                         SettingRow(title: "Show pill when idle", subtitle: "A small bar at the bottom of the screen.") {
                             Toggle("", isOn: $s.showPillWhenIdle).toggleStyle(.switch)
                         }
+                        SettingRow(title: "Check for updates", subtitle: updateStatus) {
+                            HStack(spacing: 12) {
+                                Button("Check now") { Task { await updates.check() } }
+                                    .buttonStyle(PillButtonStyle()).disabled(updates.state == .checking)
+                                Toggle("", isOn: $s.checkForUpdates).toggleStyle(.switch)
+                            }
+                        }
                     }
                     group("Privacy & data") {
                         SettingRow(title: "Keep history", subtitle: "Stored only on this Mac.") {
@@ -444,6 +452,16 @@ struct SettingsView: View {
                 HistoryStore.shared.deleteAll()
                 PersonalStore.shared.clearCorrections()
             }
+        }
+    }
+
+    private var updateStatus: String {
+        switch updates.state {
+        case .idle: "Asks GitHub once a day. You have \(updates.currentVersion)."
+        case .checking: "Checking…"
+        case .upToDate: "You have the latest version (\(updates.currentVersion))."
+        case .available(let r): "Version \(r.version) is available. Download it from Home."
+        case .failed: "Couldn't reach GitHub. Try again later."
         }
     }
 

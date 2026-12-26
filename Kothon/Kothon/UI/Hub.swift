@@ -62,7 +62,7 @@ struct HubView: View {
             }
             Spacer()
             SidebarItem(title: "Settings", icon: "gearshape", selected: false) { showSettings = true }
-            Text("v0.1 · Qwen3.5 2B").font(.system(size: 10)).foregroundStyle(Theme.tertiary)
+            Text("v\(UpdateChecker.shared.currentVersion) · Qwen3.5 2B").font(.system(size: 10)).foregroundStyle(Theme.tertiary)
                 .padding(.leading, 12).padding(.top, 6).padding(.bottom, 14)
         }
         .padding(.horizontal, 10)
@@ -115,6 +115,7 @@ struct HomePage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             Text(greeting).font(Theme.display(34))
+            UpdateCard()
             SetupChecklist()
             HStack(alignment: .top, spacing: 14) {
                 lastRecordingCard
@@ -361,6 +362,28 @@ struct PressScaleStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.88 : 1)
             .opacity(configuration.isPressed ? 0.75 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+/// Shown on Home only while a newer release is available.
+struct UpdateCard: View {
+    @State private var updates = UpdateChecker.shared
+    var body: some View {
+        if let release = updates.available {
+            Card {
+                HStack(spacing: 14) {
+                    Image(systemName: "arrow.down.circle.fill").font(.system(size: 22)).foregroundStyle(Theme.accent)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Kothon \(release.version) is available").font(.system(size: 13, weight: .semibold))
+                        Text("You have \(updates.currentVersion). Download the new version and replace Kothon in Applications.")
+                            .font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    Button("Download") { NSWorkspace.shared.open(release.page) }.buttonStyle(PillButtonStyle(prominent: true))
+                }
+            }
+        }
     }
 }
 

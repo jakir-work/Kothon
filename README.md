@@ -73,6 +73,7 @@ The build is ad-hoc signed by default, so macOS may ask for the Accessibility pe
 - **ElevenLabs:** your audio is sent to ElevenLabs.
 - **Apple on-device:** nothing leaves your Mac. It is a backup, because it writes Bangla in Latin letters and misses more English words.
 - API keys are stored in the macOS Keychain. History, dictionary and the last recording are stored in `~/Library/Application Support/Kothon/`.
+- Once a day, Kothon asks GitHub whether a newer release exists. You can turn this off in Settings.
 - Kothon has no account system and no telemetry.
 
 ## Contributing

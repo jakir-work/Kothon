@@ -24,6 +24,7 @@ Paths are relative to `Kothon/Kothon/`, except the last row.
 | `App/KothonApp.swift` | App delegate, menu bar item, main window |
 | `Core/DictationController.swift` | State machine for the steps above |
 | `Core/Shared.swift` | Paths, shared models, script statistics |
+| `Core/UpdateChecker.swift` | Daily check for a newer GitHub release |
 | `Input/` | Recording key, shortcuts, audio capture |
 | `Speech/SpeechProviders.swift` | Gemini, ElevenLabs and Apple engines, and the fallback chain |
 | `Speech/LiveTranscriber.swift` | Gemini Live streaming |
