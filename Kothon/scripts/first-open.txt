@@ -1,0 +1,36 @@
+KOTHON: FIRST OPEN
+
+Needs a Mac with Apple Silicon (M1 or later) and macOS 26 or later.
+
+1. Drag Kothon into the Applications folder.
+2. Open Kothon. macOS will say it could not verify the app. Click Done.
+   (This download is not notarized by Apple.)
+3. Open System Settings > Privacy & Security, scroll down to Security,
+   and click Open Anyway next to Kothon. Confirm with your password.
+4. Allow Microphone and Accessibility when Kothon asks.
+5. Open the Engines page and add your own Gemini API key:
+   https://aistudio.google.com/apikey
+
+Then hold Right Option and speak.
+
+After an update, you may need to repeat step 3 and turn the
+Accessibility permission off and on again.
+
+
+কথন: প্রথমবার খোলার নিয়ম
+
+Apple Silicon (M1 বা পরের) Mac এবং macOS 26 বা তার পরের version লাগবে।
+
+১. Kothon-কে Applications ফোল্ডারে টেনে নিন।
+২. Kothon খুলুন। macOS বলবে অ্যাপটি যাচাই করা যায়নি। Done চাপুন।
+   (এই download Apple-এর notarize করা নয়।)
+৩. System Settings > Privacy & Security খুলে নিচে Security অংশে যান।
+   Kothon-এর পাশে Open Anyway চাপুন এবং password দিয়ে নিশ্চিত করুন।
+৪. Kothon চাইলে Microphone ও Accessibility permission দিন।
+৫. Engines পেজে নিজের Gemini API key বসান:
+   https://aistudio.google.com/apikey
+
+এরপর Right Option চেপে ধরে কথা বলুন।
+
+Update করার পর ধাপ ৩ আবার করতে হতে পারে, আর Accessibility permission
+একবার বন্ধ করে আবার চালু করতে হতে পারে।
