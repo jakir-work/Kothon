@@ -94,6 +94,7 @@ struct PillView: View {
                     .onHover { hovering = $0 }
                     .help("Kothon — hold \(settings.triggerKey.name) to talk, double-press for hands-free")
             }
+        case .startingMic: bar { ProgressView().controlSize(.mini).tint(.white); Text("Starting microphone…") }
         case .listening(let handsFree):
             bar {
                 Circle().fill(Theme.danger).frame(width: 7, height: 7)

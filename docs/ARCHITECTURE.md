@@ -4,7 +4,7 @@ Kothon is a native macOS app in Swift 6 (SwiftUI and AppKit), generated with Xco
 
 ## From speech to text
 
-1. **Record.** `HotkeyMonitor` detects the key and `AudioRecorder` captures 16 kHz mono audio.
+1. **Record.** `HotkeyMonitor` detects the key and `AudioRecorder` captures 16 kHz mono audio. It uses `AVCaptureSession` rather than `AVAudioEngine`, which stops when a Bluetooth headset switches to call mode. `MicTest` runs the microphone test in Settings, only after a click.
 2. **Transcribe.** If Gemini is the first enabled engine, audio streams to Gemini Live while you speak. If that fails, the recording goes through the engines in the user's order.
 3. **Pre-pass.** Rules remove fillers and stutters, turn English words written in Bengali letters back into Latin script, and apply the user's dictionary.
 4. **Refine.** Qwen3.5 2B proofreads the text locally through MLX. It is skipped for inputs under 7 words, and for text containing Bangla unless Banglish output is on.

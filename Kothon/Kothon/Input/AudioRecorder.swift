@@ -1,97 +1,199 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import CoreAudio
 import Foundation
 
 /// Records the microphone as 16 kHz mono Float32 (PRD §5.1 F1.4).
-final class AudioRecorder: @unchecked Sendable {
+///
+/// Uses AVCaptureSession, not AVAudioEngine: the engine also opens the *output* device and stops itself when
+/// a Bluetooth headset switches to call mode as its mic turns on, so headset recordings came out empty.
+/// The session is input-only, follows format changes, and starts on its own queue so the UI never waits for it.
+final class AudioRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     static let sampleRate = 16000.0
+    /// `onLevel` and the sample sink get blocks of about this many samples (40 ms).
+    private static let blockSize = 640
 
-    private var engine: AVAudioEngine?
-    private var converter: AVAudioConverter?
+    private let sessionQueue = DispatchQueue(label: "app.kothon.mic.session", qos: .userInitiated)
+    private let audioQueue = DispatchQueue(label: "app.kothon.mic.audio", qos: .userInteractive)
+
+    // Guarded by `lock`.
     private let lock = NSLock()
+    /// Identifies the current recording; work left over from an earlier one is ignored.
+    private var runID: UUID?
+    private var output: AVCaptureAudioDataOutput?
     private var samples: [Float] = []
-    private(set) var startTime = Date()
-    /// Called on the audio thread with a 0…1 level, for the waveform.
-    var onLevel: ((Float) -> Void)?
-    /// Receives each new block of 16 kHz samples (audio thread), e.g. for live transcription.
+    private var pending: [Float] = []
+    private var receivedAudio = false
+    private var restarts = 0
     private var sampleSink: (([Float]) -> Void)?
 
+    // Used only on `sessionQueue`.
+    private var session: AVCaptureSession?
+    private var observers: [NSObjectProtocol] = []
+
+    /// False for the microphone test, which only needs the level.
+    private let keepsSamples: Bool
+    /// Called on the audio thread with a 0…1 level, for the waveform.
+    var onLevel: ((Float) -> Void)?
+    /// Called on a background thread if the microphone can't be opened or is lost for good.
+    var onFailure: ((String) -> Void)?
+
+    init(keepsSamples: Bool = true) {
+        self.keepsSamples = keepsSamples
+    }
+
+    /// Receives each new block of 16 kHz samples (audio thread), e.g. for live transcription.
     func setSampleSink(_ sink: (([Float]) -> Void)?) {
         lock.withLock { sampleSink = sink }
     }
 
-    var isRecording: Bool { engine?.isRunning ?? false }
+    /// True once the microphone has delivered sound data. A Bluetooth headset can take a second or two.
+    var hasAudio: Bool { lock.withLock { receivedAudio } }
 
+    /// Returns at once; the microphone opens in the background (see `hasAudio` and `onFailure`).
     func start(deviceUID: String?) throws {
-        stopEngine()
-        lock.withLock { samples.removeAll(keepingCapacity: true) }
-        let engine = AVAudioEngine()
-        if let uid = deviceUID, let id = AudioDevices.deviceID(forUID: uid),
-           let unit = engine.inputNode.audioUnit {
-            var dev = id
-            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                 &dev, UInt32(MemoryLayout<AudioDeviceID>.size))
+        _ = stop()
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .denied, .restricted:
+            throw SpeechError(message: "Allow Kothon in System Settings › Privacy › Microphone.")
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+            throw SpeechError(message: "Allow microphone access, then try again.")
+        default: break
         }
-        let input = engine.inputNode
-        let inFormat = input.outputFormat(forBus: 0)
-        guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else {
+        guard let device = AudioDevices.captureDevice(uid: deviceUID) else {
             throw SpeechError(message: "No microphone input is available.")
         }
-        let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate,
-                                      channels: 1, interleaved: false)!
-        converter = AVAudioConverter(from: inFormat, to: outFormat)
-        input.installTap(onBus: 0, bufferSize: 2048, format: inFormat) { [weak self] buffer, _ in
-            self?.process(buffer, outFormat: outFormat)
+        let run = UUID()
+        lock.withLock {
+            runID = run
+            samples.removeAll(keepingCapacity: true)
+            pending.removeAll(keepingCapacity: true)
+            receivedAudio = false
+            restarts = 0
         }
-        engine.prepare()
-        try engine.start()
-        self.engine = engine
-        startTime = Date()
-    }
-
-    private func process(_ buffer: AVAudioPCMBuffer, outFormat: AVAudioFormat) {
-        guard let converter else { return }
-        let ratio = outFormat.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 32)
-        guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return }
-        var fed = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if fed { status.pointee = .noDataNow; return nil }
-            fed = true
-            status.pointee = .haveData
-            return buffer
-        }
-        guard error == nil, let ch = out.floatChannelData?[0] else { return }
-        let chunk = Array(UnsafeBufferPointer(start: ch, count: Int(out.frameLength)))
-        let sink = lock.withLock {
-            samples.append(contentsOf: chunk)
-            return sampleSink
-        }
-        sink?(chunk)
-        var sum: Float = 0
-        for s in chunk { sum += s * s }
-        let rms = sqrt(sum / Float(max(chunk.count, 1)))
-        onLevel?(min(1, rms * 12))
+        sessionQueue.async { self.open(device, run: run) }
     }
 
     /// Stops and returns the recorded samples.
     func stop() -> [Float] {
-        stopEngine()
-        return lock.withLock { samples }
+        let (recorded, tail, sink) = lock.withLock {
+            runID = nil
+            output = nil
+            let tail = pending
+            pending = []
+            return (samples, tail, sampleSink)
+        }
+        if !tail.isEmpty { sink?(tail) }
+        sessionQueue.async { self.close() }
+        return recorded
     }
 
-    private func stopEngine() {
-        if let engine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
+    // MARK: Session (on sessionQueue)
+
+    private func isCurrent(_ run: UUID) -> Bool { lock.withLock { runID == run } }
+
+    private func open(_ device: AVCaptureDevice, run: UUID) {
+        close()
+        guard isCurrent(run) else { return } // already stopped (a quick tap)
+        let session = AVCaptureSession()
+        let output = AVCaptureAudioDataOutput()
+        output.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: Self.sampleRate, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+        ]
+        output.setSampleBufferDelegate(self, queue: audioQueue)
+        do {
+            let input = try AVCaptureDeviceInput(device: device)
+            guard session.canAddInput(input), session.canAddOutput(output) else {
+                throw SpeechError(message: "\(device.localizedName) can't be used right now.")
+            }
+            session.addInput(input)
+            session.addOutput(output)
+        } catch {
+            fail(error.localizedDescription, run: run)
+            return
         }
-        engine = nil
-        converter = nil
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] n in
+                let why = (n.userInfo?[AVCaptureSessionErrorKey] as? Error)?.localizedDescription ?? "The microphone stopped."
+                self?.recover(run: run, reason: why)
+            },
+            center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: device, queue: nil) { [weak self] _ in
+                self?.recover(run: run, reason: "\(device.localizedName) was disconnected.")
+            },
+        ]
+        self.session = session
+        lock.withLock { if runID == run { self.output = output } }
+        session.startRunning()
     }
+
+    /// The headset was unplugged or the session broke: carry on with the system's default microphone.
+    private func recover(run: UUID, reason: String) {
+        sessionQueue.async {
+            let retry = self.lock.withLock {
+                guard self.runID == run else { return false }
+                self.restarts += 1
+                return self.restarts <= 3
+            }
+            guard self.isCurrent(run) else { return }
+            log.error("Microphone interrupted: \(reason, privacy: .public)")
+            if retry, let device = AudioDevices.captureDevice(uid: nil) {
+                self.open(device, run: run)
+            } else {
+                self.fail(reason, run: run)
+            }
+        }
+    }
+
+    private func fail(_ message: String, run: UUID) {
+        guard isCurrent(run) else { return }
+        log.error("Microphone failed: \(message, privacy: .public)")
+        onFailure?(message)
+    }
+
+    private func close() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        session?.stopRunning()
+        session = nil
+    }
+
+    // MARK: Audio (on audioQueue)
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        var chunk: [Float] = []
+        try? buffer.withAudioBufferList { list, _ in
+            guard let first = list.first, let data = first.mData else { return }
+            chunk = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self),
+                                              count: Int(first.mDataByteSize) / MemoryLayout<Float>.size))
+        }
+        guard !chunk.isEmpty else { return }
+        let (block, sink): ([Float]?, (([Float]) -> Void)?) = lock.withLock {
+            guard output === self.output else { return (nil, nil) } // left over from an earlier recording
+            receivedAudio = true
+            if keepsSamples { samples.append(contentsOf: chunk) }
+            pending.append(contentsOf: chunk)
+            guard pending.count >= Self.blockSize else { return (nil, nil) }
+            defer { pending = [] }
+            return (pending, sampleSink)
+        }
+        guard let block else { return }
+        sink?(block)
+        var sum: Float = 0
+        for s in block { sum += s * s }
+        onLevel?(min(1, sqrt(sum / Float(block.count)) * Self.levelGain))
+    }
+
+    // MARK: Speech detection
+
+    static let levelGain: Float = 12
+    /// Sound quieter than this (RMS) counts as silence.
+    static let speechThreshold: Float = 0.012
 
     /// Trim leading/trailing silence, keeping a little padding. Returns nil if there is no speech.
-    static func trimSilence(_ s: [Float], threshold: Float = 0.012) -> [Float]? {
+    static func trimSilence(_ s: [Float], threshold: Float = speechThreshold) -> [Float]? {
         let win = 320 // 20 ms
         guard s.count > win else { return nil }
         var voiced: [Int] = []
@@ -133,15 +235,10 @@ enum AudioDevices {
         }
     }
 
-    static func deviceID(forUID uid: String) -> AudioDeviceID? {
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
-                                              mScope: kAudioObjectPropertyScopeGlobal,
-                                              mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size)
-        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids)
-        return ids.first { string($0, kAudioDevicePropertyDeviceUID) == uid }
+    /// The chosen microphone, or the system default if none is chosen or it isn't connected.
+    static func captureDevice(uid: String?) -> AVCaptureDevice? {
+        if let uid, let device = AVCaptureDevice(uniqueID: uid), device.isConnected { return device }
+        return AVCaptureDevice.default(for: .audio)
     }
 
     private static func inputChannels(_ id: AudioDeviceID) -> Int {

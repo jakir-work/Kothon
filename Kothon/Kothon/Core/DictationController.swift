@@ -4,6 +4,8 @@ import Observation
 /// What the floating pill shows (PRD §4.3).
 enum PillState: Equatable {
     case idle
+    /// The microphone is still opening (a Bluetooth headset can take a second or two).
+    case startingMic
     case listening(handsFree: Bool)
     case transcribing
     case refining
@@ -55,6 +57,9 @@ final class DictationController {
         recorder.onLevel = { [weak self] l in
             Task { @MainActor in self?.level = l }
         }
+        recorder.onFailure = { [weak self] message in
+            Task { @MainActor in self?.microphoneFailed(message) }
+        }
         hotkeys.isBusy = { [weak self] in
             MainActor.assumeIsolated { self?.isBusy ?? false }
         }
@@ -100,17 +105,23 @@ final class DictationController {
         recordingSince = recordingSince ?? Date()
         Task { await LocalLLM.shared.prewarm() } // load the model while you speak
         showListeningTask?.cancel()
-        if handsFree {
-            pill = .listening(handsFree: true)
-            playSound(start: true)
-        } else {
+        showListeningTask = Task {
             // Don't flash the pill for a quick tap (it may be half of a double-press).
-            showListeningTask = Task {
-                try? await Task.sleep(for: .milliseconds(250))
+            if !handsFree { try? await Task.sleep(for: .milliseconds(250)) }
+            // Say "Listening" only once sound really arrives, so no words are lost while a headset connects.
+            let deadline = Date().addingTimeInterval(6)
+            while !recorder.hasAudio {
                 guard !Task.isCancelled, isRecording else { return }
-                pill = .listening(handsFree: false)
-                playSound(start: true)
+                if Date() > deadline {
+                    microphoneFailed("No sound from \(micName)")
+                    return
+                }
+                if Date().timeIntervalSince(recordingSince ?? Date()) > 0.25 { pill = .startingMic }
+                try? await Task.sleep(for: .milliseconds(30))
             }
+            guard !Task.isCancelled, isRecording else { return }
+            pill = .listening(handsFree: handsFree)
+            playSound(start: true)
         }
         maxLengthTask?.cancel()
         maxLengthTask = Task {
@@ -121,13 +132,27 @@ final class DictationController {
         }
     }
 
+    private var micName: String {
+        AudioDevices.captureDevice(uid: settings.micUID)?.localizedName ?? "the microphone"
+    }
+
+    private func microphoneFailed(_ message: String) {
+        guard isRecording else { return }
+        hotkeys.reset()
+        discardRecording()
+        show(.message(message, isError: true), for: 5)
+    }
+
     private func discardRecording() {
         showListeningTask?.cancel()
         maxLengthTask?.cancel()
         _ = recorder.stop()
         stopLive()
         recordingSince = nil
-        if case .listening = pill { pill = .idle }
+        switch pill {
+        case .listening, .startingMic: pill = .idle
+        default: break
+        }
     }
 
     private func finishRecording() {
@@ -176,7 +201,11 @@ final class DictationController {
         guard let speech = AudioRecorder.trimSilence(samples) else {
             live?.cancel()
             liveText = ""
-            show(.message("No speech heard", isError: false), for: 1.5)
+            if samples.contains(where: { $0 != 0 }) {
+                show(.message("No speech heard", isError: false), for: 1.5)
+            } else { // muted, or released before the mic was ready
+                show(.message("No sound from \(micName)", isError: true), for: 4)
+            }
             return
         }
         let wav = WAV.encode(speech)

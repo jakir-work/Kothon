@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import SwiftUI
 
 private func pageHeader(_ title: String, _ subtitle: String) -> some View {
@@ -341,6 +342,7 @@ struct SettingsView: View {
     @State private var s = AppSettings.shared
     @State private var launchAtLogin = AppSettings.shared.launchAtLogin
     @State private var mics = AudioDevices.inputs()
+    @State private var micTest = MicTest()
     @State private var confirmClear = false
     @State private var updates = UpdateChecker.shared
 
@@ -375,8 +377,16 @@ struct SettingsView: View {
                             Picker("", selection: $s.micUID) {
                                 Text("System default").tag(String?.none)
                                 ForEach(mics) { Text($0.name).tag(String?.some($0.uid)) }
-                            }.frame(width: 230)
+                                if let uid = s.micUID, !mics.contains(where: { $0.uid == uid }) {
+                                    Text("Not connected (using default)").tag(String?.some(uid))
+                                }
+                            }
+                            .frame(width: 230)
+                            .onChange(of: s.micUID) { _, uid in
+                                if micTest.isRunning { micTest.start(deviceUID: uid) }
+                            }
                         }
+                        MicTestRow(test: micTest, deviceUID: s.micUID)
                         SettingRow(title: "Sounds", subtitle: "Soft start/stop sounds.") { Toggle("", isOn: $s.sounds).toggleStyle(.switch) }
                     }
                     group("Pasting") {
@@ -447,6 +457,11 @@ struct SettingsView: View {
         }
         .frame(width: 620, height: 640)
         .background(Theme.panel)
+        .onDisappear { micTest.stop() }
+        // Headphones plugged in or out while Settings is open.
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+            .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
+            .receive(on: DispatchQueue.main)) { _ in mics = AudioDevices.inputs() }
         .confirmationDialog("Delete all history and learned corrections? This can't be undone.", isPresented: $confirmClear) {
             Button("Delete", role: .destructive) {
                 HistoryStore.shared.deleteAll()
@@ -469,6 +484,110 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title.uppercased()).font(.system(size: 11, weight: .semibold)).kerning(0.8).foregroundStyle(Theme.secondary)
             Card(padding: 14) { VStack(spacing: 0) { content() } }
+        }
+    }
+}
+
+/// "Test microphone": a live level meter that runs only after a click, so nothing looks like it's always listening.
+struct MicTestRow: View {
+    var test: MicTest
+    var deviceUID: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingRow(title: "Test microphone", subtitle: "Check that Kothon can hear you. Nothing is saved or sent.") {
+                Button(test.isRunning ? "Stop" : "Test") {
+                    if test.isRunning { test.stop() } else { test.start(deviceUID: deviceUID) }
+                }
+                .buttonStyle(PillButtonStyle(prominent: test.isRunning))
+            }
+            if test.isRunning || test.status != .idle {
+                VStack(alignment: .leading, spacing: 10) {
+                    if test.isRunning {
+                        HStack(spacing: 12) {
+                            Text("Input level").font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                            LevelMeter(test: test)
+                        }
+                        .padding(.vertical, 4)
+                        .accessibilityHidden(true)
+                    }
+                    message.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.panel, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.bottom, 12)
+            }
+        }
+        .onChange(of: deviceUID) { if !test.isRunning { test.reset() } }
+    }
+
+    @ViewBuilder private var message: some View {
+        switch test.status {
+        case .idle: EmptyView()
+        case .connecting: Text("Connecting to \(test.micName)…").foregroundStyle(Theme.secondary)
+        case .waitingForVoice: Text("Say something…").foregroundStyle(Theme.text)
+        case .heard:
+            Label("Kothon can hear you through \(test.micName).", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(Theme.success)
+        case .quiet:
+            Text("\(test.micName) is on, but too quiet to hear you. Speak up, or raise its input volume in System Settings › Sound.")
+                .foregroundStyle(Theme.accent)
+        case .noSound:
+            Text("No sound from \(test.micName). Check that it isn't muted, or choose another microphone above.")
+                .foregroundStyle(Theme.danger)
+        case .failed(let why): Text(why).foregroundStyle(Theme.danger)
+        }
+    }
+}
+
+/// Input level as a row of segments that fill from left to right: empty in silence, nearly full in clear speech.
+struct LevelMeter: View {
+    /// Read inside the timeline, so a new level redraws only the meter and not the whole row.
+    var test: MicTest
+    private static let segments = 15
+    @State private var smoother = Smoother()
+
+    var body: some View {
+        // Redrawn on every screen refresh, so it glides between the 25 level updates per second.
+        TimelineView(.animation) { timeline in
+            let shown = smoother.value(at: timeline.date, target: Self.fraction(test.level))
+            Canvas { context, size in
+                let filled = shown * Double(Self.segments)
+                let gap = 5.0
+                let width = (size.width - gap * Double(Self.segments - 1)) / Double(Self.segments)
+                for i in 0 ..< Self.segments {
+                    let rect = CGRect(x: Double(i) * (width + gap), y: 0, width: width, height: size.height)
+                    let pill = Path(roundedRect: rect, cornerRadius: size.height / 2)
+                    context.fill(pill, with: .color(Theme.text.opacity(0.13)))
+                    // The segment at the edge fades in and out instead of snapping.
+                    let on = min(1, max(0, filled - Double(i)))
+                    if on > 0 { context.fill(pill, with: .color(Theme.success.opacity(on))) }
+                }
+            }
+        }
+        .frame(height: 10)
+    }
+
+    /// Loudness on a decibel scale, as we hear it: −50 dB (a quiet room) → 0, −22 dB (clear speech) → 1.
+    static func fraction(_ level: Float) -> Double {
+        let rms = Double(level / AudioRecorder.levelGain)
+        guard rms > 0 else { return 0 }
+        return min(1, max(0, (20 * log10(rms) + 50) / 28))
+    }
+
+    /// Rises quickly with the voice and falls back gently. Two steps of easing, so it never jerks.
+    @MainActor private final class Smoother {
+        private var eased = 0.0
+        private var shown = 0.0
+        private var last: Date?
+
+        func value(at now: Date, target: Double) -> Double {
+            let dt = min(0.1, max(0, now.timeIntervalSince(last ?? now)))
+            last = now
+            eased += (target - eased) * (1 - exp(-dt / (target > eased ? 0.04 : 0.16)))
+            shown += (eased - shown) * (1 - exp(-dt / 0.04))
+            return shown
         }
     }
 }
